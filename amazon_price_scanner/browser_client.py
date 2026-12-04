@@ -9,7 +9,7 @@ from pathlib import Path
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import Select, WebDriverWait
 
 WARM_UP_AFTER = 3 * 3600      # a store not visited for this long gets its home page first, like a person would
 TIMEZONE = "Asia/Jerusalem"
@@ -19,6 +19,7 @@ TIMEZONE = "Asia/Jerusalem"
 LIGHT_PAGES = os.environ.get("LIGHT_PAGES", "true").lower() != "false"
 LIGHT_BLOCKED = ["*.jpg*", "*.jpeg*", "*.png*", "*.gif*", "*.webp*", "*.avif*", "*.woff*", "*.ttf*", "*.otf*",
                  "*.mp4*", "*.webm*", "*.m3u8*", "*.m4s*", "*.mp3*"]
+ISRAEL = re.compile(r"israel|israël|israele|ישראל", re.I)
 LIGHT_OFF_AFTER_CHALLENGE = 24 * 3600   # a store that showed a robot check gets ordinary (full) pages for a day
 
 
@@ -89,6 +90,42 @@ class BrowserClient:
         except FileNotFoundError:
             pass
         self._seed(jar)
+
+    def choose_israel(self):
+        """The open page delivers elsewhere: open "Deliver to" and pick Israel in its country list, as a person does.
+        Amazon applies the country and reloads the page by itself (amazon.fr, 4.12.2026); a layout that asks to confirm
+        gets its button pressed. True when the header then says Israel."""
+        d = self.driver
+        here = lambda: d.execute_script(
+            "var e=document.querySelector('#glow-ingress-line2');return e?e.textContent:''") or ""
+        try:
+            opener = [e for e in d.find_elements("css selector", "#nav-global-location-popover-link, #glow-ingress-block")
+                      if e.is_displayed()]
+            if not opener:
+                print("browser: no 'Deliver to' button on the page", flush=True)
+                return False
+            opener[0].click()
+            box = WebDriverWait(d, 15).until(lambda d: [e for e in d.find_elements("css selector", "#GLUXCountryList")
+                                                        if e.is_displayed()])[0]
+            try:
+                Select(box).select_by_value("IL")
+            except Exception:              # a drawn (not native) list: the same choice through the page's own select
+                d.execute_script("arguments[0].value='IL';arguments[0].dispatchEvent(new Event('change',{bubbles:true}))", box)
+            time.sleep(1.5)
+            for e in d.find_elements("css selector", '[name="glowDoneButton"], .a-popover-footer .a-button-primary input'):
+                try:
+                    if e.is_displayed():
+                        e.click()
+                        break
+                except Exception:
+                    break                  # the page already reloaded
+            WebDriverWait(d, 20, ignored_exceptions=(Exception,)).until(
+                lambda d: ISRAEL.search(here()) and d.execute_script("return document.readyState") == "complete")
+            self._note_visit()
+            return True
+        except Exception as e:
+            print("browser: could not choose Israel:", type(e).__name__, flush=True)
+            return False
 
     def _look_ordinary(self):
         """The same Chromium, without the headless label and with the household's time zone."""

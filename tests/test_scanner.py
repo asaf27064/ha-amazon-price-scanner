@@ -1029,6 +1029,54 @@ class ScannerTest(unittest.TestCase):
         self.assertEqual(calls[:3], ["B000000001", resets[0], "B000000001"])  # the page is read again
         self.assertTrue(all(i["raw"]["to"] == "Israele" for i in result["items"]))
 
+    # ---- 2.1.19
+    def test_a_store_that_lost_israel_chooses_israel_in_the_page_first(self):
+        import types
+        calls = []
+
+        class FakeBrowser:
+            def __init__(self, *a):
+                self.israel = False
+
+            def needs_warm_up(self):
+                return False
+
+            def choose_israel(self):
+                calls.append("choose")
+                self.israel = True
+                return True
+
+            def reset_session(self, jar):
+                calls.append("reset")
+
+            def fetch(self, asin, parse, jar, query=""):
+                calls.append(asin)
+                return {"title": "Product", "to": "Israël" if self.israel else "États-Unis", "price": "1€", "captcha": False}, jar
+
+            def close(self):
+                pass
+        fake = types.ModuleType("browser_client")
+        fake.BrowserClient = FakeBrowser
+        with patch.dict(scanner.sys.modules, {"browser_client": fake}), patch.object(scanner, "TRANSPORT", "browser"):
+            result = scanner.scan_store(self.state, "it")
+        self.assertEqual(calls[:3], ["B000000001", "choose", "B000000001"])
+        self.assertNotIn("reset", calls)                                   # the session is kept
+        self.assertTrue(all(i["raw"]["to"] == "Israël" for i in result["items"]))
+
+    def test_regain_israel_falls_back_to_the_tracker_cookies_then_chooses_again(self):
+        calls, pages = [], iter(["États-Unis", "Israël"])
+
+        class B:
+            def choose_israel(self):
+                calls.append("choose")
+                return len(calls) > 1                       # the first try finds no list; the one after the reset works
+
+            def reset_session(self, jar):
+                calls.append("reset " + jar)
+        raw, jar = scanner.regain_israel(B(), lambda: ({"title": "P", "to": next(pages)}, "j"), "session-id=x")
+        self.assertEqual(calls, ["choose", "reset session-id=x", "choose"])
+        self.assertEqual(raw["to"], "Israël")
+
     def test_foreign_delivery_is_a_real_page_elsewhere_only(self):
         self.assertTrue(scanner.foreign_delivery({"title": "P", "to": "Netherlands"}))
         self.assertFalse(scanner.foreign_delivery({"title": "P", "to": "Israël"}))

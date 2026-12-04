@@ -103,6 +103,52 @@ class BrowserSessionTest(unittest.TestCase):
         self.assertFalse((Path(self.tmp.name) / "browser" / "it" / "session-cookies.json").exists())
         client.close()
 
+    def test_choose_israel_opens_deliver_to_and_picks_israel_in_the_country_list(self):
+        clicks = []
+
+        class El:
+            def __init__(self, name):
+                self.name = name
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                clicks.append(self.name)
+
+        class GluxDriver(Driver):
+            country = "États-Unis"
+
+            def find_elements(self, by, css):
+                if "nav-global-location-popover-link" in css:
+                    return [El("deliver to")]
+                if css == "#GLUXCountryList":
+                    return [El("country list")] if "deliver to" in clicks else []
+                return []
+
+            def execute_script(self, script, *args):
+                if "glow-ingress-line2" in script:
+                    return self.country
+                return super().execute_script(script, *args)
+        driver = GluxDriver()
+        client = self.client(driver, "session-id=x")
+        chosen = []
+
+        class Sel:
+            def __init__(self, el):
+                self.el = el
+
+            def select_by_value(self, v):
+                chosen.append((self.el.name, v))
+                driver.country = "Israël"                  # Amazon applies it and reloads the page
+        with patch.object(browser, "Select", Sel), patch.object(browser.time, "sleep"):
+            self.assertTrue(client.choose_israel())
+        self.assertEqual(clicks, ["deliver to"])
+        self.assertEqual(chosen, [("country list", "IL")])
+        driver.find_elements = lambda *a: []               # no "Deliver to" on the page: nothing to do
+        self.assertFalse(client.choose_israel())
+        client.close()
+
     def test_missing_session_is_seeded_with_only_allowlisted_cookies(self):
         driver = Driver()
         client = self.client(driver, "session-id=original; auth-token=private")

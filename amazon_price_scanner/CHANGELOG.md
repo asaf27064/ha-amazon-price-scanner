@@ -1,3 +1,10 @@
+# 2.1.19
+
+- A store whose pages deliver somewhere other than Israel now picks Israel again itself, the way a person does: it
+  opens "Deliver to" on that page and chooses Israel in the country list (Amazon applies it and reloads the page),
+  then reads the page again. Restarting the session from the tracker's cookies (2.1.18) is kept as the fallback - on
+  02.12.2026 it did not bring the French store back, its pages kept saying "États-Unis".
+
 # 2.1.18
 
 - A store whose pages deliver somewhere other than Israel (Amazon dropped the session's location: from 24.11.2026

@@ -83,7 +83,7 @@ PACE_STEP = 2.5
 BLOCK_COOLDOWN = 3600
 # a store's first challenge in a scan: wait this long and reload that page once before pausing the store
 CHALLENGE_RETRY = max(0.0, float(os.environ.get("CHALLENGE_RETRY_SECONDS", "90")))
-VERSION = "2.1.18"
+VERSION = "2.1.19"
 CHECK_CONCURRENCY = min(6, max(1, int(os.environ.get("CHECK_CONCURRENCY", "3"))))
 # Turbo: several stores at the same time (each its own browser and its own gap). The first challenge puts the rest
 # of that scan back on the safe path (one page at a time, REQUEST_DELAY apart), and turbo rests for TURBO_REST scans.
@@ -400,6 +400,22 @@ def foreign_delivery(raw):
     """A real product page whose header delivers somewhere other than Israel: the session lost its location."""
     return (not is_blocked(raw) and bool(raw.get("title")) and bool(raw.get("to"))
             and not re.search(r"israel|israël|israele|ישראל", raw.get("to", ""), re.I))
+
+
+def regain_israel(browser, read, jar):
+    """The browser's pages deliver elsewhere (Amazon dropped its location - 24.11 and 02.12.2026). First pick Israel in
+    the page's "Deliver to" as a person does; if that fails, start the session again from the tracker's cookies and,
+    if those deliver elsewhere too, pick Israel there. Each try reads the page again; returns the last (raw, jar)."""
+    choose = getattr(browser, "choose_israel", None)
+    if choose and choose():
+        got = read()
+        if not foreign_delivery(got[0]):
+            return got
+    browser.reset_session(jar)
+    got = read()
+    if choose and foreign_delivery(got[0]) and choose():
+        got = read()
+    return got
 
 
 def is_blocked(raw):
@@ -862,10 +878,11 @@ def scan_store(state, store, diagnostic=False):
                         if browser is not None and not reset_done and foreign_delivery(raw):
                             # the profile lost Israel: start it again from the tracker's cookies, read the page again
                             reset_done = True
-                            print(store, "delivery location is not Israel; restarting the session from the tracker's cookies",
-                                  flush=True)
-                            browser.reset_session(request_cookies(state["cookies"].get(store, ""), store))
-                            raw, candidate_jar = once_with_retry(lambda: read_product(session, browser, store, asin, jar))
+                            print(store, "delivery location is not Israel; choosing Israel again", flush=True)
+                            raw, candidate_jar = regain_israel(
+                                browser, lambda: once_with_retry(lambda: read_product(session, browser, store, asin, jar)),
+                                request_cookies(state["cookies"].get(store, ""), store))
+                            print(store, "delivery location now:", raw.get("to") or raw.get("status") or "?", flush=True)
                         # Accept updated delivery sessions only on real Israel product pages.
                         if (not is_blocked(raw) and raw.get("title")
                                 and re.search(r"israel|israël|israele|ישראל", raw.get("to", ""), re.I)):
@@ -935,8 +952,9 @@ class StoreClient:
         raw, candidate = read_product(self.session, browser, self.store, asin, self.jar, query)
         if browser is not None and not self.reset_done and foreign_delivery(raw):
             self.reset_done = True                    # the profile lost Israel: start it again, read the page again
-            browser.reset_session(request_cookies(self.jar, self.store))
-            raw, candidate = read_product(self.session, browser, self.store, asin, self.jar, query)
+            raw, candidate = regain_israel(
+                browser, lambda: read_product(self.session, browser, self.store, asin, self.jar, query),
+                request_cookies(self.jar, self.store))
         if (not is_blocked(raw) and raw.get("title")
                 and re.search(r"israel|israël|israele|ישראל", raw.get("to", ""), re.I)):
             self.jar = candidate
