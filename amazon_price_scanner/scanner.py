@@ -83,7 +83,7 @@ PACE_STEP = 2.5
 BLOCK_COOLDOWN = 3600
 # a store's first challenge in a scan: wait this long and reload that page once before pausing the store
 CHALLENGE_RETRY = max(0.0, float(os.environ.get("CHALLENGE_RETRY_SECONDS", "90")))
-VERSION = "2.1.19"
+VERSION = "2.1.20"
 CHECK_CONCURRENCY = min(6, max(1, int(os.environ.get("CHECK_CONCURRENCY", "3"))))
 # Turbo: several stores at the same time (each its own browser and its own gap). The first challenge puts the rest
 # of that scan back on the safe path (one page at a time, REQUEST_DELAY apart), and turbo rests for TURBO_REST scans.
@@ -171,6 +171,7 @@ def parse(html):
         image = m.group(1) if m else ((img.get("src") or "") if img else "")
     if not image.startswith("https://"):
         image = ""
+    page_asins, parent_asin = asins_of(html, soup)
     # item-details model numbers (tables and bullet lists)
     details = []
     for th in soup.select("table th"):
@@ -227,7 +228,36 @@ def parse(html):
         "image": image,
         "details": details,
         "variations": variations,
+        "pageAsins": page_asins,
+        "parentAsin": parent_asin,
     }
+
+
+def asins_of(html, soup):
+    """(the ASINs the page says it shows, its family's parent ASIN). The add-to-cart form's hidden ASIN, the title and
+    rating blocks and the variation selector's current ASIN name the item on the page. The canonical link and the
+    selector's "landingAsin" are left out: they may name the parent."""
+    found = []
+    for css, attr in (("input#ASIN", "value"), ("#title_feature_div", "data-csa-c-asin"), ("#averageCustomerReviews", "data-asin")):
+        el = soup.select_one(css)
+        found.append(clean(el.get(attr) or "") if el else "")
+    current = re.search(r'"currentAsin"\s*:\s*"([A-Z0-9]{10})"', html)
+    found.append(current.group(1) if current else "")
+    parent = re.search(r'"parentAsin"\s*:\s*"([A-Z0-9]{10})"', html)
+    return list(dict.fromkeys(a for a in found if re.fullmatch(r"[A-Z0-9]{10}", a))), parent.group(1) if parent else ""
+
+
+def only_requested(raw, store, asin):
+    """An ASIN a store doesn't sell can open a sibling variation's page (30.12.2026: B0D2J67FVK in the UK showed the
+    100 ml glasses instead of the 400 ml ones): its price is not the requested item's, so the result is "not listed".
+    A page that names no ASIN, or whose family parent was requested (Amazon picks the variation), stays as it is; so
+    does a page delivering elsewhere (a lost location says nothing final about the store)."""
+    served = raw.get("pageAsins") or []
+    if raw.get("status") or raw.get("captcha") or not served or asin in served or asin == raw.get("parentAsin") or foreign_delivery(raw):
+        return raw
+    print(store, asin, "is not sold here: Amazon showed", served[0], "instead", flush=True)
+    keep = ("captcha", "title", "to", "transport", "variations", "pageAsins", "parentAsin")
+    return {**{k: raw[k] for k in keep if k in raw}, "status": "not listed"}
 
 
 def variations_from(html):
@@ -782,8 +812,9 @@ def amazon_page(store, get):
 
 
 def read_product(session, browser, store, asin, jar, query=""):
-    return amazon_page(store, lambda: browser.fetch(asin, parse, jar, query) if browser is not None
-                       else fetch(session, store, asin, jar, query))
+    raw, new_jar = amazon_page(store, lambda: browser.fetch(asin, parse, jar, query) if browser is not None
+                               else fetch(session, store, asin, jar, query))
+    return only_requested(raw, store, asin), new_jar
 
 
 def close_quietly(*things):

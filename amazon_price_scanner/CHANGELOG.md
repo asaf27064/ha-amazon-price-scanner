@@ -1,3 +1,10 @@
+# 2.1.20
+
+- A product a store doesn't sell is reported as "not listed" when Amazon opens another variation's page instead of it.
+  Before, that variation's price was reported as the requested product's (30.12.2026: the 400 ml glasses B0D2J67FVK in
+  the UK got the price of the 100 ml ones). The scanner compares the ASIN the page shows (add-to-cart form, title and
+  rating blocks, variation selector) with the one it asked for; a page that names no ASIN is read as before.
+
 # 2.1.19
 
 - A store whose pages deliver somewhere other than Israel now picks Israel again itself, the way a person does: it

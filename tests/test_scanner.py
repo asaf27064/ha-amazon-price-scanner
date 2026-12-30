@@ -1084,6 +1084,65 @@ class ScannerTest(unittest.TestCase):
         self.assertFalse(scanner.foreign_delivery({"title": "P", "to": ""}))
         self.assertFalse(scanner.foreign_delivery({"title": "P", "to": "Netherlands", "captcha": True}))
 
+    # ---- 2.1.20
+    @staticmethod
+    def page(shown, parent="B0PARENT01", to="Israel", extra=""):
+        """The parts of a real product page that name its ASIN (the canonical link names the parent)."""
+        return (f'<title>Glasses</title><link rel="canonical" href="https://www.amazon.co.uk/Glasses/dp/{parent}">'
+                f'<span id="glow-ingress-line2">{to}</span>'
+                f'<div id="title_feature_div" data-csa-c-asin="{shown}"><span id="productTitle">Glasses 100 ml</span></div>'
+                f'<div id="averageCustomerReviews" data-asin="{shown}"></div>'
+                f'<div id="corePrice_feature_div"><span class="a-offscreen">£12.42</span></div>'
+                f'<form id="addToCart"><input type="hidden" id="ASIN" name="ASIN" value="{shown}"></form>'
+                f'<script>var d = {{"currentAsin" : "{shown}", "parentAsin" : "{parent}", "landingAsin" : "{parent}"}};</script>{extra}')
+
+    def read(self, html, asin="B0D2J67FVK"):
+        with patch.object(scanner, "fetch", return_value=(scanner.parse(html), "session-id=new")):
+            return scanner.read_product(None, None, "uk", asin, "session-id=old")
+
+    def test_page_names_its_asin(self):
+        raw = scanner.parse(self.page("B0DNTT1GT1"))
+        self.assertEqual((raw["pageAsins"], raw["parentAsin"]), (["B0DNTT1GT1"], "B0PARENT01"))
+        for part in ('<input id="ASIN" value="B0DNTT1GT1">', '<div id="title_feature_div" data-csa-c-asin="B0DNTT1GT1"></div>',
+                     '<div id="averageCustomerReviews" data-asin="B0DNTT1GT1"></div>', '<script>{"currentAsin":"B0DNTT1GT1"}</script>'):
+            self.assertEqual(scanner.parse(part)["pageAsins"], ["B0DNTT1GT1"], part)       # each one alone is enough
+        self.assertEqual(scanner.parse('<link rel="canonical" href="https://www.amazon.it/dp/B0DNTT1GT1">')["pageAsins"], [])
+
+    def test_a_sibling_variations_page_is_not_listed(self):
+        raw, jar = self.read(self.page("B0DNTT1GT1"))
+        self.assertEqual(raw["status"], "not listed")
+        self.assertNotIn("price", raw)
+        self.assertNotIn("image", raw)
+        self.assertEqual(jar, "session-id=new")
+
+    def test_the_requested_page_and_pages_that_name_no_asin_stay_as_they_are(self):
+        for html, asin in ((self.page("B0D2J67FVK"), "B0D2J67FVK"), (GOOD, "B0D2J67FVK"),
+                           (self.page("B0DNTT1GT1"), "B0PARENT01"),                        # the family's parent was requested
+                           (self.page("B0DNTT1GT1", to="Netherlands"), "B0D2J67FVK")):     # lost location: temporary
+            raw, _ = self.read(html, asin)
+            self.assertNotIn("status", raw)
+            self.assertEqual(raw, scanner.parse(html))
+        challenge = self.page("B0DNTT1GT1", extra='<input id="captchacharacters">')
+        raw, _ = self.read(challenge)
+        self.assertTrue(raw["captcha"])
+        self.assertNotIn("status", raw)
+
+    def test_scan_reports_a_sibling_page_as_a_clean_result_and_reads_no_amazon_offer(self):
+        pages = {"B000000001": self.page("B000000009", extra='<div id="buybox">Sold by Shop</div>')}
+
+        def fetch(session, store, asin, jar, query=""):
+            self.assertEqual(query, "")                                    # no extra ?smid= page for a sibling
+            return scanner.parse(pages.get(asin, self.page(asin))), jar
+        with patch.object(scanner, "fetch", side_effect=fetch):
+            result = scanner.scan_store(self.state, "it")
+        self.assertEqual([i["raw"].get("status") for i in result["items"]], ["not listed", None, None])
+        self.assertEqual(scanner.scan_was_clean({"it": result}), (0, True))
+
+    def test_product_check_does_not_take_a_sibling(self):
+        job = {"id": "1", "asin": "B0D2J67FVK", "cookies": {}}
+        with patch.object(scanner, "fetch", return_value=(scanner.parse(self.page("B0DNTT1GT1")), "")):
+            self.assertEqual(scanner.check_store(job, "uk", ""), {"asin": None, "via": None, "raw": {"status": "not listed"}})
+
     def test_undelivered_followup_is_resent_even_when_the_slot_counts_as_scanned(self):
         state = {"settings": {"engine": "home", "mode": "3x"}, "stores": ["it"], "products": [], "cookies": {},
                  "schedules": {"3x": [8, 14, 20]}, "lastScanSlot": "2026-09-26 08", "scanRequest": None}
